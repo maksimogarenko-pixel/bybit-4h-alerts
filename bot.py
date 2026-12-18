@@ -3,7 +3,7 @@ import requests
 import pandas as pd
 import numpy as np
 
-BOT_TOKEN = "9285014593:AAH-rHyIkjMHb_AaWUZJwdElXCyGNBYBQXI"
+BOT_TOKEN = "9285814593:AAH-rHyIkjWHb_AaUUZJwdElXCyGNBY8QXI"
 CHAT_ID   = "386091829"
 BALANCE   = 200.0
 
