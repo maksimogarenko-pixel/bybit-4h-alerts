@@ -3,12 +3,10 @@ import requests
 import pandas as pd
 import numpy as np
 
-# ── 1. Настройки Telegram и вашего баланса ─────────────────
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9285814593:AAH-rHyIkjWHb_AaUUZJwdElXCyGNBY8QXI")
-CHAT_ID   = os.getenv("CHAT_ID",   "386091829")
-BALANCE   = float(os.getenv("MY_BALANCE", "200.0"))  # Ваш текущий баланс (USDT)
+BOT_TOKEN = "9285014593:AAH-rHyIkjMHb_AaWUZJwdElXCyGNBYBQXI"
+CHAT_ID   = "386091829"
+BALANCE   = 200.0
 
-# Гибридный портфель: True = 6-ступенчатая лестница (ETH, SUI), False = ровный риск 3% (BTC, BNB)
 PORTFOLIO = {
     "ETH-USDT-SWAP": {"name": "ETHUSDT.P", "use_ladder": True},
     "SUI-USDT-SWAP": {"name": "SUIUSDT.P", "use_ladder": True},
@@ -16,16 +14,16 @@ PORTFOLIO = {
     "BNB-USDT-SWAP": {"name": "BNBUSDT.P", "use_ladder": False},
 }
 
-# Параметры стратегии TrendTrail 4H PRO v3
-DON_LEN    = 48
-EMA_LEN    = 200
-ADX_MIN    = 20
-BE_ATR     = 2.0
-TRAIL_ATR  = 3.0
+DON_LEN   = 48
+EMA_LEN   = 200
+ADX_MIN   = 20
+BE_ATR    = 2.0
+TRAIL_ATR = 3.0
 
 def send_telegram(text: str):
     url = "https://telegram.org" + f"/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=10)
+    r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
+    print("Telegram status:", r.status_code, r.text)
 
 def get_risk_params(balance: float, use_ladder: bool):
     if not use_ladder:
@@ -44,14 +42,13 @@ def get_risk_params(balance: float, use_ladder: bool):
 
 def fetch_4h_candles(inst_id: str) -> pd.DataFrame:
     url = "https://okx.com" + "/api/v5/market/candles"
-    r = requests.get(url, params={"instId": inst_id, "bar": "4H", "limit": 260}, timeout=10).json()
+    r = requests.get(url, params={"instId": inst_id, "bar": "4H", "limit": 260}, timeout=15).json()
     rows = r.get("data", [])
     df = pd.DataFrame([x[:6] for x in rows], columns=["ts", "open", "high", "low", "close", "volume"])
     df["ts"] = df["ts"].astype(np.int64)
     df = df.sort_values("ts").reset_index(drop=True)
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
-    # Отбрасываем последнюю (ещё не закрытую) свечу, берём только закрытые!
     return df.iloc[:-1].reset_index(drop=True)
 
 def check_symbol(inst_id: str, cfg: dict):
@@ -75,7 +72,6 @@ def check_symbol(inst_id: str, cfg: dict):
     dx = (abs(p_di - m_di) / (p_di + m_di).replace(0, np.nan)) * 100
     df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
 
-    # Канал Дончиана за 48 закрытых баров ДО последней закрытой свечи
     df["upper_ch"] = df["high"].rolling(DON_LEN).max().shift(1)
     df["lower_ch"] = df["low"].rolling(DON_LEN).min().shift(1)
 
@@ -136,6 +132,8 @@ def main():
     if signals:
         header = f"📊 <b>Отчёт по закрытию 4H свечи (Баланс: {BALANCE}$):</b>\n\n"
         send_telegram(header + "\n\n".join(signals))
+    elif os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        send_telegram(f"✅ Бот успешно запущен и проверил ETH, SUI, BTC, BNB (Баланс: {BALANCE}$). Новых пробоев сейчас нет.")
     else:
         print("Новых пробоев на этой 4H свече нет.")
 
