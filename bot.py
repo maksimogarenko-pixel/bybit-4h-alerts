@@ -24,7 +24,7 @@ BE_ATR     = 2.0
 TRAIL_ATR  = 3.0
 
 def send_telegram(text: str):
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+    url = "https://telegram.org" + f"/bot{BOT_TOKEN}/sendMessage"
     requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=10)
 
 def get_risk_params(balance: float, use_ladder: bool):
