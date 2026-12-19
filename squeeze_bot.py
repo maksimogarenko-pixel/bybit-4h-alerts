@@ -147,6 +147,6 @@ if __name__ == "__main__":
             analyze_pair(p, st)
         except Exception as e:
             print(f"Ошибка {p['name']}: {e}")
-            send_telegram("✅ Тест связи: бот Squeeze активен!")
+            
 
     save_state(st)
