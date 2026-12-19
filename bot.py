@@ -1,11 +1,14 @@
 import os
+import json
 import requests
 import pandas as pd
 import numpy as np
 
+# ── 1. Настройки Telegram и вашего баланса ─────────────────
 BOT_TOKEN = "9285814593:AAH-rHyIkjWHb_AaUUZJwdElXCyGNBY8QXI"
 CHAT_ID   = "386091829"
 BALANCE   = 200.0
+STATE_FILE = "state.json"
 
 PORTFOLIO = {
     "ETH-USDT-SWAP": {"name": "ETHUSDT.P", "use_ladder": True},
@@ -25,6 +28,18 @@ def send_telegram(text: str):
     r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
     print("Telegram status:", r.status_code, r.text)
 
+def load_state() -> dict:
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_state(state: dict):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
 
 def get_risk_params(balance: float, use_ladder: bool):
     if not use_ladder:
@@ -52,7 +67,7 @@ def fetch_4h_candles(inst_id: str) -> pd.DataFrame:
         df[col] = df[col].astype(float)
     return df.iloc[:-1].reset_index(drop=True)
 
-def check_symbol(inst_id: str, cfg: dict):
+def process_symbol(inst_id: str, cfg: dict, state: dict):
     df = fetch_4h_candles(inst_id)
     df["ema200"] = df["close"].ewm(span=EMA_LEN, adjust=False).mean()
 
@@ -77,9 +92,60 @@ def check_symbol(inst_id: str, cfg: dict):
     df["lower_ch"] = df["low"].rolling(DON_LEN).min().shift(1)
 
     last = df.iloc[-1]
-    c, atr, adx, ema = last["close"], last["atr"], last["adx"], last["ema200"]
+    o, h, l, c = last["open"], last["high"], last["low"], last["close"]
+    atr, adx, ema = last["atr"], last["adx"], last["ema200"]
     up_ch, lo_ch = last["upper_ch"], last["lower_ch"]
 
+    pos = state.get(inst_id)
+
+    # ── А. Сопровождение уже открытой сделки ─────────────────
+    if pos:
+        p_dir   = pos["dir"]
+        entry_p = pos["entry"]
+        cur_sl  = pos["sl"]
+        be_lvl  = pos["be_trigger"]
+        be_done = pos["be_done"]
+
+        # 1. Проверка, не выбило ли стоп на прошедшей 4H свече
+        if (p_dir == "LONG" and l <= cur_sl) or (p_dir == "SHORT" and h >= cur_sl):
+            del state[inst_id]
+            res_txt = "в безубыток / плюс ✅" if be_done else "по начальному стопу ❌"
+            return (
+                f"🛑 <b>ЗАКРЫТИЕ ПО СТОПУ: {cfg['name']} ({p_dir})</b>\n"
+                f"• Сделка закрыта {res_txt} на уровне <code>{cur_sl:.4f}</code>\n"
+                f"• Поиск новых сигналов по монете снова активен."
+            )
+
+        updates = []
+        new_sl = cur_sl
+
+        # 2. Проверка достижения безубытка (+2.0 ATR)
+        if not be_done:
+            if (p_dir == "LONG" and h >= be_lvl) or (p_dir == "SHORT" and l <= be_lvl):
+                be_price = entry_p * (1.0015 if p_dir == "LONG" else 0.9985)
+                if (p_dir == "LONG" and be_price > new_sl) or (p_dir == "SHORT" and be_price < new_sl):
+                    new_sl = be_price
+                pos["be_done"] = True
+                updates.append("🛡 <b>Сработал БЕЗУБЫТОК!</b>")
+
+        # 3. Расчёт нового трейлинг-стопа (3.0 ATR)
+        trail_candidate = (h - atr * TRAIL_ATR) if p_dir == "LONG" else (l + atr * TRAIL_ATR)
+        if (p_dir == "LONG" and trail_candidate > new_sl) or (p_dir == "SHORT" and trail_candidate < new_sl):
+            new_sl = trail_candidate
+            updates.append("📈 <b>Подтяните Трейлинг-стоп!</b>")
+
+        if updates:
+            pos["sl"] = new_sl
+            state[inst_id] = pos
+            return (
+                f"⚙️ <b>СОПРОВОЖДЕНИЕ: {cfg['name']} ({p_dir})</b>\n"
+                + "\n".join(updates) + "\n"
+                f"• <b>Цена входа:</b> <code>{entry_p:.4f}</code>\n"
+                f"• <b>Новый Стоп-лосс на Bybit:</b> <code>{new_sl:.4f}</code>"
+            )
+        return None
+
+    # ── Б. Поиск нового сигнала на вход (если позиции нет) ───
     if adx <= ADX_MIN:
         return None
 
@@ -110,8 +176,17 @@ def check_symbol(inst_id: str, cfg: dict):
         be_price = c - be_dist
         emoji = "🔴"
 
+    # Сохраняем новую открытую сделку в память бота
+    state[inst_id] = {
+        "dir": signal_dir,
+        "entry": c,
+        "sl": sl_price,
+        "be_trigger": be_price,
+        "be_done": False
+    }
+
     return (
-        f"{emoji} <b>СИГНАЛ {signal_dir}: {cfg['name']} (4H)</b>\n"
+        f"{emoji} <b>НОВЫЙ СИГНАЛ {signal_dir}: {cfg['name']} (4H)</b>\n"
         f"• <b>Режим:</b> {tier_name} (Риск {risk_pct}%)\n"
         f"• <b>ADX:</b> {adx:.1f} (Сильный тренд)\n"
         f"• <b>Цена входа:</b> <code>{c:.4f}</code>\n"
@@ -121,22 +196,27 @@ def check_symbol(inst_id: str, cfg: dict):
     )
 
 def main():
-    signals = []
+    state = load_state()
+    messages = []
+
     for inst_id, cfg in PORTFOLIO.items():
         try:
-            msg = check_symbol(inst_id, cfg)
+            msg = process_symbol(inst_id, cfg, state)
             if msg:
-                signals.append(msg)
+                messages.append(msg)
         except Exception as e:
             print(f"Ошибка {inst_id}: {e}")
 
-    if signals:
+    save_state(state)
+
+    if messages:
         header = f"📊 <b>Отчёт по закрытию 4H свечи (Баланс: {BALANCE}$):</b>\n\n"
-        send_telegram(header + "\n\n".join(signals))
+        send_telegram(header + "\n\n".join(messages))
     elif os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        send_telegram(f"✅ Бот успешно запущен и проверил ETH, SUI, BTC, BNB (Баланс: {BALANCE}$). Новых пробоев сейчас нет.")
+        active_list = ", ".join([PORTFOLIO[k]["name"] for k in state.keys()]) or "нет"
+        send_telegram(f"✅ Бот v2 обновлён и работает! Активных сделок в памяти: {active_list}.")
     else:
-        print("Новых пробоев на этой 4H свече нет.")
+        print("Новых сигналов и изменений по стопам нет.")
 
 if __name__ == "__main__":
     main()
