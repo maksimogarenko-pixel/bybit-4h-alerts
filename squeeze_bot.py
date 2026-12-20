@@ -143,11 +143,42 @@ def analyze_pair(cfg):
 def main():
     print(f"Режим теста: {TEST_MODE}")
     if TEST_MODE:
-        now_msk = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M:%S МСК")
-        send_telegram(f"🔔 <b>ТЕСТ СВЯЗИ: Squeeze Breakout v3.2</b>\n⏱ Время: <code>{now_msk}</code>\n✅ Бот подключен к Bybit API v5 и Telegram!")
+        cfg = PAIRS[0]  # Берем BTCUSDT (5m) для примера
+        candles = fetch_klines(cfg["symbol"], cfg["tf"], limit=5)
+        last = candles[-2]
+        close_p, low_p = last["close"], last["low"]
+        pd, qd = cfg["price_dec"], cfg["qty_dec"]
+        msk = datetime.fromtimestamp(time.time(), tz=timezone(timedelta(hours=3))).strftime("%H:%M")
+
+        r_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
+        dist = max(close_p - low_p * 0.998, 10**(-pd) * 10)
+        sl, tp = close_p - dist, close_p + dist * RR_RATIO
+        be_tr, be_sl = close_p + (tp - close_p) * 0.5, close_p * 1.001
+        qty = round(min(r_usd / dist, (DEPOSIT_USD * MAX_LEV) / close_p), qd)
+        pos_usd = qty * close_p
+
+        msg = (
+            f"🧪 <i>[ТЕСТОВЫЙ ПРИМЕР СИГНАЛА]</i>\n"
+            f"🟢 <b>ВХОД ЛОНГ</b> | <b>{cfg['symbol']}</b> ({cfg['tf']}m)\n"
+            f"⏱ Свеча закрыта: <code>{msk} МСК</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 <b>Статус:</b> В СДЕЛКЕ\n"
+            f"💵 <b>Размер входа ($):</b> <code>${pos_usd:.2f}</code> (Маржа: ${pos_usd/MAX_LEV:.2f})\n"
+            f"🪙 <b>Количество монет:</b> <code>{qty:.{qd}f}</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎯 <b>Цена входа:</b> <code>{close_p:.{pd}f}</code>\n"
+            f"✅ <b>Take Profit (TP):</b> <code>{tp:.{pd}f}</code>\n"
+            f"🛑 <b>Stop Loss (SL):</b> <code>{sl:.{pd}f}</code>\n"
+            f"🛡 <b>БУ (+0.1%):</b> при цене <code>{be_tr:.{pd}f}</code> → SL на <code>{be_sl:.{pd}f}</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"📈 ADX: 24.5 | Vol: 1.42x | Риск: -${r_usd:.2f} (15x)"
+        )
+        send_telegram(msg)
         return
+
     for cfg in PAIRS:
         analyze_pair(cfg)
 
 if __name__ == "__main__":
     main()
+
