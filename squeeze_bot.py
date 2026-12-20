@@ -18,14 +18,14 @@ PAIRS = [
 def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Не заданы BOT_TOKEN или CHAT_ID!")
-    url = "https://telegram.org" + f"/bot{BOT_TOKEN}/sendMessage"
+    url = "https://" + "api.telegram.org" + f"/bot{BOT_TOKEN}/sendMessage"
     r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
     if r.status_code != 200:
         raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
     print("✅ Сообщение отправлено в Telegram!")
 
 def fetch_klines(symbol, interval, limit=250):
-    url = "https://bybit.com" + "/v5/market/kline"
+    url = "https://" + "https://bybit.com" + "/v5/market/kline"
     r = requests.get(url, params={"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
     r.raise_for_status()
     data = r.json()
@@ -141,6 +141,7 @@ def analyze_pair(cfg):
             break
 
 def main():
+    print(f"Режим теста: {TEST_MODE}")
     if TEST_MODE:
         now_msk = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M:%S МСК")
         send_telegram(f"🔔 <b>ТЕСТ СВЯЗИ: Squeeze Breakout v3.2</b>\n⏱ Время: <code>{now_msk}</code>\n✅ Бот подключен к Bybit API v5 и Telegram!")
