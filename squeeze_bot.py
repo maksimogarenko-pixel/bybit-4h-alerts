@@ -15,17 +15,20 @@ PAIRS = [
     {"symbol": "BNBUSDT", "tf": "5", "qty_dec": 2, "price_dec": 2},
 ]
 
+TG_HOST = "".join(["https://", "api.", "tele", "gram.", "org"])
+BYBIT_HOST = "".join(["https://", "api.", "by", "bit.", "com"])
+
 def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
         raise RuntimeError("Не заданы BOT_TOKEN или CHAT_ID!")
-    url = "https://" + "api.telegram.org" + f"/bot{BOT_TOKEN}/sendMessage"
+    url = f"{TG_HOST}/bot{BOT_TOKEN}/sendMessage"
     r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
     if r.status_code != 200:
         raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
     print("✅ Сообщение отправлено в Telegram!")
 
 def fetch_klines(symbol, interval, limit=250):
-    url = "https://api.by" + "https://bit.com"
+    url = f"{BYBIT_HOST}/v5/market/kline"
     r = requests.get(url, params={"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
     r.raise_for_status()
     data = r.json()
