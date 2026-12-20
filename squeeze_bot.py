@@ -7,7 +7,7 @@ TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 
 DEPOSIT_USD, RISK_PCT, MAX_LEV, RR_RATIO = 200.0, 6.0, 15.0, 3.5
 LEN_BB, MULT_BB, MULT_KC, MIN_SQZ_BARS = 20, 2.0, 1.5, 4
-VOL_MULT, ADX_MIN, EMA_LEN, FRESHNESS_SEC = 1.15, 18.0, 100, 900
+VOL_MULT, ADX_MIN, EMA_LEN = 1.15, 18.0, 100
 
 PAIRS = [
     {"symbol": "BTCUSDT", "tf": "5", "qty_dec": 3, "price_dec": 1},
@@ -105,6 +105,7 @@ def analyze_pair(cfg):
         rkc = atr_a[i]*MULT_KC
         sqz[i] = (sqz[i-1] + 1) if (ubb < basis_a[i] + rkc and lbb > basis_a[i] - rkc) else 0
 
+    max_age = int(tf) * 100
     for offset in (1, 2):
         idx = len(closed) - offset
         c_close_ms = closed[idx]["ts"] + tf_ms
@@ -119,7 +120,7 @@ def analyze_pair(cfg):
         msk = datetime.fromtimestamp(c_close_ms/1000, tz=timezone(timedelta(hours=3))).strftime("%H:%M")
         print(f"[{sym} {tf}m | {msk} МСК | {age:.0f}с] Close={c[idx]} | SQZ={sqz[idx-1]}->{sqz[idx]} | ADX={adx_a[idx]:.1f} | Vol={v_rat:.2f}x | L={l_sig} S={s_sig}")
 
-        if (l_sig or s_sig) and (0 <= age <= FRESHNESS_SEC):
+        if (l_sig or s_sig) and (0 <= age <= max_age):
             tick = 10**(-pd)
             r_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
             if l_sig:
