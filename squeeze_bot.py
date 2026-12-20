@@ -16,6 +16,7 @@ PAIRS = [
 
 TG_HOST = "".join(["https://", "api.", "tele", "gram.", "org"])
 BYBIT_ALT = "".join(["https://", "api.", "by", "tick.", "com"])
+BINANCE_FAPI = "".join(["https://", "fapi.", "bin", "ance.", "com"])
 BINANCE_DATA = "".join(["https://", "data-api.", "bin", "ance.", "vision"])
 
 def send_telegram(text):
@@ -26,15 +27,23 @@ def send_telegram(text):
 
 def fetch_klines(cfg, limit=250):
     sym, tf = cfg["symbol"], cfg["tf"]
-    try:
-        r = requests.get(f"{BYBIT_ALT}/v5/market/kline", params={"category": "linear", "symbol": sym, "interval": tf, "limit": limit}, timeout=8)
-        if r.status_code == 200 and r.json().get("retCode") == 0:
-            rows = list(reversed(r.json()["result"]["list"]))
-            if rows: return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in rows]
-    except Exception: pass
-    r = requests.get(f"{BINANCE_DATA}/api/v3/klines", params={"symbol": sym, "interval": f"{tf}m", "limit": limit}, timeout=15)
-    r.raise_for_status()
-    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in r.json()]
+    sources = [
+        ("Bybit Linear", f"{BYBIT_ALT}/v5/market/kline", {"category": "linear", "symbol": sym, "interval": tf, "limit": limit}, True),
+        ("Binance Futures", f"{BINANCE_FAPI}/fapi/v1/klines", {"symbol": sym, "interval": f"{tf}m", "limit": limit}, False),
+        ("Binance Spot", f"{BINANCE_DATA}/api/v3/klines", {"symbol": sym, "interval": f"{tf}m", "limit": limit}, False),
+    ]
+    for name, url, p, is_bybit in sources:
+        try:
+            r = requests.get(url, params=p, timeout=8)
+            if r.status_code == 200:
+                data = r.json()
+                raw = list(reversed(data["result"]["list"])) if (is_bybit and data.get("retCode") == 0) else (data if isinstance(data, list) else [])
+                if len(raw) >= EMA_LEN + 20:
+                    print(f"[{sym}] Источник: {name}")
+                    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in raw]
+        except Exception:
+            continue
+    raise RuntimeError(f"Не удалось получить свечи для {sym}")
 
 def sma(v, p): return [None]*(p-1) + [sum(v[i-p+1:i+1])/p for i in range(p-1, len(v))]
 
@@ -69,9 +78,9 @@ def calc_adx(h, l, c, p=14):
 def analyze_pair(cfg):
     sym, tf, qd, pd = cfg["symbol"], cfg["tf"], cfg["qty_dec"], cfg["price_dec"]
     candles = fetch_klines(cfg)
-    if len(candles) < EMA_LEN + 20: return
     closed = candles[:-1]
-    tf_ms, now_ms, max_age = int(tf)*60000, int(time.time()*1000), int(tf)*100
+    tf_ms, now_ms = int(tf)*60000, int(time.time()*1000)
+    max_age = 720 if tf == "5" else 1680
 
     c, h, l, v = [x["close"] for x in closed], [x["high"] for x in closed], [x["low"] for x in closed], [x["volume"] for x in closed]
     basis_a, std_a, vsma_a = sma(c, LEN_BB), stdev(c, LEN_BB), sma(v, 20)
@@ -85,7 +94,7 @@ def analyze_pair(cfg):
         sqz[i] = (sqz[i-1] + 1) if (ubb < basis_a[i] + rkc and lbb > basis_a[i] - rkc) else 0
 
     sent_entry = False
-    for offset in (1, 2):
+    for offset in (1, 2, 3):
         idx = len(closed) - offset
         c_close_ms = closed[idx]["ts"] + tf_ms
         age = (now_ms - c_close_ms) / 1000.0
@@ -95,7 +104,7 @@ def analyze_pair(cfg):
         l_sig = good_sqz and c[idx] > ubb and c[idx] > ema_a[idx] and v_rat >= VOL_MULT and adx_a[idx] >= ADX_MIN
         s_sig = good_sqz and c[idx] < lbb and c[idx] < ema_a[idx] and v_rat >= VOL_MULT and adx_a[idx] >= ADX_MIN
         msk = datetime.fromtimestamp(c_close_ms/1000, tz=timezone(timedelta(hours=3))).strftime("%H:%M")
-        print(f"[{sym} {tf}m | {msk} | {age:.0f}с] Close={c[idx]} | SQZ={sqz[idx-1]}->{sqz[idx]} | ADX={adx_a[idx]:.1f} | Vol={v_rat:.2f}x | L={l_sig} S={s_sig}")
+        print(f"[{sym} {tf}m | {msk} МСК | {age:.0f}с] Close={c[idx]} | SQZ={sqz[idx-1]}->{sqz[idx]} | ADX={adx_a[idx]:.1f} | Vol={v_rat:.2f}x | L={l_sig} S={s_sig}")
 
         if (l_sig or s_sig) and (0 <= age <= max_age):
             tick, r_usd = 10**(-pd), DEPOSIT_USD * (RISK_PCT / 100.0)
@@ -119,22 +128,23 @@ def analyze_pair(cfg):
         idx = len(closed) - 1
         c_close_ms = closed[idx]["ts"] + tf_ms
         age = (now_ms - c_close_ms) / 1000.0
-        if 0 <= age <= max_age and sqz[idx] >= MIN_SQZ_BARS and adx_a[idx] >= (ADX_MIN - 3.0):
+        good_sqz = sqz[idx] >= MIN_SQZ_BARS or sqz[idx-1] >= MIN_SQZ_BARS
+        if 0 <= age <= max_age and good_sqz and adx_a[idx] >= (ADX_MIN - 3.5):
             ubb, lbb = basis_a[idx] + std_a[idx]*MULT_BB, basis_a[idx] - std_a[idx]*MULT_BB
             v_rat = v[idx]/vsma_a[idx] if vsma_a[idx] else 0.0
-            near_l = (c[idx] > ema_a[idx]) and ((ubb - c[idx]) / c[idx] <= 0.0015)
-            near_s = (c[idx] < ema_a[idx]) and ((c[idx] - lbb) / c[idx] <= 0.0015)
+            near_l = (c[idx] > ema_a[idx]) and ((ubb - c[idx]) / c[idx] <= 0.0020)
+            near_s = (c[idx] < ema_a[idx]) and ((c[idx] - lbb) / c[idx] <= 0.0020)
             if near_l or near_s:
                 dir_t = "ЛОНГ 🟢" if near_l else "ШОРТ 🔴"
                 bnd = ubb if near_l else lbb
                 r_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
                 est_q = round(min(r_usd / max(abs(c[idx] - basis_a[idx]), 10**(-pd)*10), (DEPOSIT_USD * MAX_LEV) / c[idx]), qd)
                 msk = datetime.fromtimestamp(c_close_ms/1000, tz=timezone(timedelta(hours=3))).strftime("%H:%M")
-                send_telegram(f"🟡 <b>ГОТОВИТСЯ СИГНАЛ ({dir_t})</b> | <b>{sym}</b> ({tf}m)\n⏱ Свеча: <code>{msk} МСК</code> | Сжатие: <b>{sqz[idx]} св.</b>\n━━━━━━━━━━━━━━━━━━━━\n📍 Цена: <code>{c[idx]:.{pd}f}</code> | Граница: <code>{bnd:.{pd}f}</code>\n💵 Ориентир маржи: <code>~${(est_q*c[idx])/MAX_LEV:.2f}</code> (~{est_q:.{qd}f} монет)\n📈 ADX: {adx_a[idx]:.1f} | Vol: {v_rat:.2f}x\n<i>Приготовьте терминал — пробой близко!</i>")
+                send_telegram(f"🟡 <b>ГОТОВИТСЯ СИГНАЛ ({dir_t})</b> | <b>{sym}</b> ({tf}m)\n⏱ Свеча: <code>{msk} МСК</code> | Сжатие: <b>{max(sqz[idx], sqz[idx-1])} св.</b>\n━━━━━━━━━━━━━━━━━━━━\n📍 Цена: <code>{c[idx]:.{pd}f}</code> | Граница: <code>{bnd:.{pd}f}</code>\n💵 Ориентир маржи: <code>~${(est_q*c[idx])/MAX_LEV:.2f}</code> (~{est_q:.{qd}f} монет)\n📈 ADX: {adx_a[idx]:.1f} | Vol: {v_rat:.2f}x\n<i>Приготовьте терминал — пробой близко!</i>")
 
 def main():
     if TEST_MODE:
-        cfg = PAIRS[0]; last = fetch_klines(cfg, 5)[-2]
+        cfg = PAIRS[0]; last = fetch_klines(cfg, 150)[-2]
         cp, lp, pd, qd = last["close"], last["low"], cfg["price_dec"], cfg["qty_dec"]
         r_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
         dist = max(cp - lp * 0.998, 10**(-pd) * 10)
