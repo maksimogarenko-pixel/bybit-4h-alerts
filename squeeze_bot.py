@@ -134,12 +134,13 @@ def analyze_pair(cfg):
 
             qty = round(min(r_usd / dist, (DEPOSIT_USD * MAX_LEV) / c[idx]), qd)
             pos_usd = qty * c[idx]
+            margin_usd = pos_usd / MAX_LEV
             msg = (
                 f"{badge} | <b>{sym}</b> ({tf}m)\n"
                 f"⏱ Свеча закрыта: <code>{msk} МСК</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"📊 <b>Статус:</b> В СДЕЛКЕ\n"
-                f"💵 <b>Размер входа ($):</b> <code>${pos_usd:.2f}</code> (Маржа: ${pos_usd/MAX_LEV:.2f})\n"
+                f"💵 <b>Маржа входа ($):</b> <code>${margin_usd:.2f}</code> (Позиция: ${pos_usd:.2f})\n"
                 f"🪙 <b>Количество монет:</b> <code>{qty:.{qd}f}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n"
                 f"🎯 <b>Цена входа:</b> <code>{c[idx]:.{pd}f}</code>\n"
@@ -168,6 +169,7 @@ def main():
         be_tr, be_sl = close_p + (tp - close_p) * 0.5, close_p * 1.001
         qty = round(min(r_usd / dist, (DEPOSIT_USD * MAX_LEV) / close_p), qd)
         pos_usd = qty * close_p
+        margin_usd = pos_usd / MAX_LEV
 
         msg = (
             f"🧪 <i>[ТЕСТОВЫЙ ПРИМЕР СИГНАЛА]</i>\n"
@@ -175,7 +177,7 @@ def main():
             f"⏱ Свеча закрыта: <code>{msk} МСК</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"📊 <b>Статус:</b> В СДЕЛКЕ\n"
-            f"💵 <b>Размер входа ($):</b> <code>${pos_usd:.2f}</code> (Маржа: ${pos_usd/MAX_LEV:.2f})\n"
+            f"💵 <b>Маржа входа ($):</b> <code>${margin_usd:.2f}</code> (Позиция: ${pos_usd:.2f})\n"
             f"🪙 <b>Количество монет:</b> <code>{qty:.{qd}f}</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"🎯 <b>Цена входа:</b> <code>{close_p:.{pd}f}</code>\n"
