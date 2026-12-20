@@ -25,7 +25,7 @@ def send_telegram(text):
     print("✅ Сообщение отправлено в Telegram!")
 
 def fetch_klines(symbol, interval, limit=250):
-    url = "https://bybit.com" + "/v5/market/kline"
+    url = "https://api." + "https://bybit.com"
     r = requests.get(url, params={"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
     r.raise_for_status()
     data = r.json()
