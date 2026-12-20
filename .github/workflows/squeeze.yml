@@ -16,22 +16,15 @@ jobs:
 
     steps:
       - name: Скачивание кода репозитория
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Настройка Python 3.11 с кэшем библиотек
-        uses: actions/setup-python@v5
+      - name: Настройка Python 3.11
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       - name: Установка зависимостей
-        run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then
-            pip install -r requirements.txt
-          else
-            pip install requests
-          fi
+        run: pip install requests
 
       - name: Запуск сканера squeeze_bot.py
         env:
