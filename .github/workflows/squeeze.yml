@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: 'Отправить тестовое сообщение в Telegram'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: squeeze-bot-scanner
@@ -30,4 +36,5 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          TEST_MODE: ${{ inputs.test_telegram }}
         run: python squeeze_bot.py
