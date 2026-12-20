@@ -143,7 +143,7 @@ def analyze_pair(cfg):
 def main():
     print(f"Режим теста: {TEST_MODE}")
     if TEST_MODE:
-        cfg = PAIRS[0]  # Берем BTCUSDT (5m) для примера
+        cfg = PAIRS[0]
         candles = fetch_klines(cfg["symbol"], cfg["tf"], limit=5)
         last = candles[-2]
         close_p, low_p = last["close"], last["low"]
@@ -181,4 +181,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
