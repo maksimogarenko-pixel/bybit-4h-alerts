@@ -10,13 +10,14 @@ LEN_BB, MULT_BB, MULT_KC, MIN_SQZ_BARS = 20, 2.0, 1.5, 4
 VOL_MULT, ADX_MIN, EMA_LEN, FRESHNESS_SEC = 1.15, 18.0, 100, 900
 
 PAIRS = [
-    {"symbol": "BTCUSDT", "tf": "5", "qty_dec": 3, "price_dec": 1},
-    {"symbol": "ETHUSDT", "tf": "15", "qty_dec": 2, "price_dec": 2},
-    {"symbol": "BNBUSDT", "tf": "5", "qty_dec": 2, "price_dec": 2},
+    {"symbol": "BTCUSDT", "okx": "BTC-USDT-SWAP", "tf": "5", "qty_dec": 3, "price_dec": 1},
+    {"symbol": "ETHUSDT", "okx": "ETH-USDT-SWAP", "tf": "15", "qty_dec": 2, "price_dec": 2},
+    {"symbol": "BNBUSDT", "okx": "BNB-USDT-SWAP", "tf": "5", "qty_dec": 2, "price_dec": 2},
 ]
 
 TG_HOST = "".join(["https://", "api.", "tele", "gram.", "org"])
 BYBIT_HOST = "".join(["https://", "api.", "by", "bit.", "com"])
+OKX_HOST = "".join(["https://", "www.", "ok", "x.", "com"])
 
 def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
@@ -27,14 +28,22 @@ def send_telegram(text):
         raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
     print("✅ Сообщение отправлено в Telegram!")
 
-def fetch_klines(symbol, interval, limit=250):
-    url = f"{BYBIT_HOST}/v5/market/kline"
-    r = requests.get(url, params={"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
+def fetch_klines(cfg, limit=250):
+    sym, okx_id, tf = cfg["symbol"], cfg["okx"], cfg["tf"]
+    try:
+        r = requests.get(f"{BYBIT_HOST}/v5/market/kline", params={"category": "linear", "symbol": sym, "interval": tf, "limit": limit}, timeout=10)
+        if r.status_code == 200 and r.json().get("retCode") == 0:
+            return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(r.json()["result"]["list"])]
+    except Exception:
+        pass
+
+    bar = f"{tf}m"
+    r = requests.get(f"{OKX_HOST}/api/v5/market/candles", params={"instId": okx_id, "bar": bar, "limit": limit}, timeout=15)
     r.raise_for_status()
     data = r.json()
-    if data.get("retCode") != 0:
-        raise RuntimeError(f"Bybit error: {data.get('retMsg')}")
-    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(data["result"]["list"])]
+    if data.get("code") != "0":
+        raise RuntimeError(f"OKX error: {data.get('msg')}")
+    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(data["data"])]
 
 def sma(v, p):
     return [None]*(p-1) + [sum(v[i-p+1:i+1])/p for i in range(p-1, len(v))]
@@ -74,7 +83,7 @@ def calc_adx(h, l, c, p=14):
 
 def analyze_pair(cfg):
     sym, tf, qd, pd = cfg["symbol"], cfg["tf"], cfg["qty_dec"], cfg["price_dec"]
-    candles = fetch_klines(sym, tf)
+    candles = fetch_klines(cfg)
     if len(candles) < EMA_LEN + 20: return
     closed = candles[:-1]
     tf_ms, now_ms = int(tf)*60000, int(time.time()*1000)
@@ -147,7 +156,7 @@ def main():
     print(f"Режим теста: {TEST_MODE}")
     if TEST_MODE:
         cfg = PAIRS[0]
-        candles = fetch_klines(cfg["symbol"], cfg["tf"], limit=5)
+        candles = fetch_klines(cfg, limit=5)
         last = candles[-2]
         close_p, low_p = last["close"], last["low"]
         pd, qd = cfg["price_dec"], cfg["qty_dec"]
