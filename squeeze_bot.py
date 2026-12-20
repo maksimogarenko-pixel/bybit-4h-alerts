@@ -10,14 +10,14 @@ LEN_BB, MULT_BB, MULT_KC, MIN_SQZ_BARS = 20, 2.0, 1.5, 4
 VOL_MULT, ADX_MIN, EMA_LEN, FRESHNESS_SEC = 1.15, 18.0, 100, 900
 
 PAIRS = [
-    {"symbol": "BTCUSDT", "okx": "BTC-USDT-SWAP", "tf": "5", "qty_dec": 3, "price_dec": 1},
-    {"symbol": "ETHUSDT", "okx": "ETH-USDT-SWAP", "tf": "15", "qty_dec": 2, "price_dec": 2},
-    {"symbol": "BNBUSDT", "okx": "BNB-USDT-SWAP", "tf": "5", "qty_dec": 2, "price_dec": 2},
+    {"symbol": "BTCUSDT", "tf": "5", "qty_dec": 3, "price_dec": 1},
+    {"symbol": "ETHUSDT", "tf": "15", "qty_dec": 2, "price_dec": 2},
+    {"symbol": "BNBUSDT", "tf": "5", "qty_dec": 2, "price_dec": 2},
 ]
 
 TG_HOST = "".join(["https://", "api.", "tele", "gram.", "org"])
-BYBIT_HOST = "".join(["https://", "api.", "by", "bit.", "com"])
-OKX_HOST = "".join(["https://", "www.", "ok", "x.", "com"])
+BYBIT_ALT = "".join(["https://", "api.", "by", "tick.", "com"])
+BINANCE_DATA = "".join(["https://", "data-api.", "bin", "ance.", "vision"])
 
 def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
@@ -29,21 +29,22 @@ def send_telegram(text):
     print("✅ Сообщение отправлено в Telegram!")
 
 def fetch_klines(cfg, limit=250):
-    sym, okx_id, tf = cfg["symbol"], cfg["okx"], cfg["tf"]
+    sym, tf = cfg["symbol"], cfg["tf"]
     try:
-        r = requests.get(f"{BYBIT_HOST}/v5/market/kline", params={"category": "linear", "symbol": sym, "interval": tf, "limit": limit}, timeout=10)
+        r = requests.get(f"{BYBIT_ALT}/v5/market/kline", params={"category": "linear", "symbol": sym, "interval": tf, "limit": limit}, timeout=8)
         if r.status_code == 200 and r.json().get("retCode") == 0:
-            return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(r.json()["result"]["list"])]
+            rows = list(reversed(r.json()["result"]["list"]))
+            if rows:
+                print(f"[{sym}] Источник: Bybit")
+                return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in rows]
     except Exception:
         pass
 
-    bar = f"{tf}m"
-    r = requests.get(f"{OKX_HOST}/api/v5/market/candles", params={"instId": okx_id, "bar": bar, "limit": limit}, timeout=15)
+    r = requests.get(f"{BINANCE_DATA}/api/v3/klines", params={"symbol": sym, "interval": f"{tf}m", "limit": limit}, timeout=15)
     r.raise_for_status()
-    data = r.json()
-    if data.get("code") != "0":
-        raise RuntimeError(f"OKX error: {data.get('msg')}")
-    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(data["data"])]
+    rows = r.json()
+    print(f"[{sym}] Источник: Binance Data Vision")
+    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in rows]
 
 def sma(v, p):
     return [None]*(p-1) + [sum(v[i-p+1:i+1])/p for i in range(p-1, len(v))]
