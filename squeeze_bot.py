@@ -1,289 +1,152 @@
-import os
-import time
-import math
-import requests
+import os, time, math, requests
 from datetime import datetime, timezone, timedelta
 
-# === НАСТРОЙКИ СТРАТЕГИИ (SQUEEZE BREAKOUT v3.2) ===
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
+TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 
-DEPOSIT_USD = 200.0      # Текущий депозит ($)
-RISK_PCT = 6.0           # Риск на сделку (%)
-MAX_LEV = 15.0           # Макс. плечо (Isolated)
-RR_RATIO = 3.5           # Соотношение TP / SL
+DEPOSIT_USD, RISK_PCT, MAX_LEV, RR_RATIO = 200.0, 6.0, 15.0, 3.5
+LEN_BB, MULT_BB, MULT_KC, MIN_SQZ_BARS = 20, 2.0, 1.5, 4
+VOL_MULT, ADX_MIN, EMA_LEN, FRESHNESS_SEC = 1.15, 18.0, 100, 900
 
-LEN_BB = 20
-MULT_BB = 2.0
-MULT_KC = 1.5
-MIN_SQZ_BARS = 4
-VOL_MULT = 1.15
-ADX_MIN = 18.0
-EMA_LEN = 100
-
-# Рабочие связки (Символ, ТФ в минутах, Округление Qty, Округление цены)
 PAIRS = [
-    {"symbol": "BTCUSDT", "tf": "5",  "qty_dec": 3, "price_dec": 1},
+    {"symbol": "BTCUSDT", "tf": "5", "qty_dec": 3, "price_dec": 1},
     {"symbol": "ETHUSDT", "tf": "15", "qty_dec": 2, "price_dec": 2},
-    {"symbol": "BNBUSDT", "tf": "5",  "qty_dec": 2, "price_dec": 2},
+    {"symbol": "BNBUSDT", "tf": "5", "qty_dec": 2, "price_dec": 2},
 ]
 
-# Окно свежести закрытой свечи (в секундах) с учетом задержек cron на GitHub
-FRESHNESS_SEC = 450
-
-
-def send_telegram(text: str) -> None:
+def send_telegram(text):
     if not BOT_TOKEN or not CHAT_ID:
-        print("Ошибка: не заданы BOT_TOKEN или CHAT_ID")
-        return
+        raise RuntimeError("Не заданы BOT_TOKEN или CHAT_ID!")
     url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    resp = requests.post(url, json=payload, timeout=15)
-    resp.raise_for_status()
+    r = requests.post(url, json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"}, timeout=15)
+    if r.status_code != 200:
+        raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
+    print("✅ Сообщение отправлено в Telegram!")
 
-
-def fetch_klines(symbol: str, interval: str, limit: int = 250) -> list:
+def fetch_klines(symbol, interval, limit=250):
     url = "https://bybit.com"
-    params = {
-        "category": "linear",
-        "symbol": symbol,
-        "interval": interval,
-        "limit": limit,
-    }
-    resp = requests.get(url, params=params, timeout=15)
-    resp.raise_for_status()
-    data = resp.json()
+    r = requests.get(url, params={"category": "linear", "symbol": symbol, "interval": interval, "limit": limit}, timeout=15)
+    r.raise_for_status()
+    data = r.json()
     if data.get("retCode") != 0:
-        raise RuntimeError(f"Bybit API error for {symbol}: {data.get('retMsg')}")
+        raise RuntimeError(f"Bybit error: {data.get('retMsg')}")
+    return [{"ts": int(x[0]), "open": float(x[1]), "high": float(x[2]), "low": float(x[3]), "close": float(x[4]), "volume": float(x[5])} for x in reversed(data["result"]["list"])]
 
-    raw = list(reversed(data["result"]["list"]))
-    candles = []
-    for row in raw:
-        candles.append({
-            "ts": int(row[0]),
-            "open": float(row[1]),
-            "high": float(row[2]),
-            "low": float(row[3]),
-            "close": float(row[4]),
-            "volume": float(row[5]),
-        })
-    return candles
+def sma(v, p):
+    return [None]*(p-1) + [sum(v[i-p+1:i+1])/p for i in range(p-1, len(v))]
 
+def stdev(v, p):
+    out = [None]*(p-1)
+    for i in range(p-1, len(v)):
+        w = v[i-p+1:i+1]
+        m = sum(w)/p
+        out.append(math.sqrt(sum((x-m)**2 for x in w)/p))
+    return out
 
-def calc_sma(values: list, period: int) -> list:
-    res = [None] * len(values)
-    for i in range(period - 1, len(values)):
-        res[i] = sum(values[i - period + 1 : i + 1]) / period
+def ema(v, p):
+    a, res = 2.0/(p+1), [v[0]]
+    for x in v[1:]: res.append(a*x + (1-a)*res[-1])
     return res
 
-
-def calc_stdev(values: list, period: int) -> list:
-    res = [None] * len(values)
-    for i in range(period - 1, len(values)):
-        window = values[i - period + 1 : i + 1]
-        mean = sum(window) / period
-        var = sum((x - mean) ** 2 for x in window) / period
-        res[i] = math.sqrt(var)
+def rma(v, p):
+    a, res = 1.0/p, [v[0]]
+    for x in v[1:]: res.append(a*x + (1-a)*res[-1])
     return res
 
+def calc_adx(h, l, c, p=14):
+    tr, pdm, mdm = [h[0]-l[0]], [0.0], [0.0]
+    for i in range(1, len(c)):
+        tr.append(max(h[i]-l[i], abs(h[i]-c[i-1]), abs(l[i]-c[i-1])))
+        up, dn = h[i]-h[i-1], l[i-1]-l[i]
+        pdm.append(up if up > dn and up > 0 else 0.0)
+        mdm.append(dn if dn > up and dn > 0 else 0.0)
+    rtr, rp, rm = rma(tr, p), rma(pdm, p), rma(mdm, p)
+    dx = []
+    for i in range(len(c)):
+        if rtr[i] == 0: dx.append(0.0); continue
+        pdi, mdi = 100*rp[i]/rtr[i], 100*rm[i]/rtr[i]
+        dx.append(100*abs(pdi-mdi)/(pdi+mdi) if (pdi+mdi) != 0 else 0.0)
+    return rma(dx, p)
 
-def calc_ema(values: list, period: int) -> list:
-    alpha = 2.0 / (period + 1)
-    ema = [values[0]]
-    for val in values[1:]:
-        ema.append(alpha * val + (1.0 - alpha) * ema[-1])
-    return ema
+def analyze_pair(cfg):
+    sym, tf, qd, pd = cfg["symbol"], cfg["tf"], cfg["qty_dec"], cfg["price_dec"]
+    candles = fetch_klines(sym, tf)
+    if len(candles) < EMA_LEN + 20: return
+    closed = candles[:-1]
+    tf_ms, now_ms = int(tf)*60000, int(time.time()*1000)
 
+    c = [x["close"] for x in closed]
+    h = [x["high"] for x in closed]
+    l = [x["low"] for x in closed]
+    v = [x["volume"] for x in closed]
 
-def calc_rma(values: list, period: int) -> list:
-    alpha = 1.0 / period
-    rma = [values[0]]
-    for val in values[1:]:
-        rma.append(alpha * val + (1.0 - alpha) * rma[-1])
-    return rma
+    basis_a, std_a, vsma_a = sma(c, LEN_BB), stdev(c, LEN_BB), sma(v, 20)
+    ema_a, adx_a = ema(c, EMA_LEN), calc_adx(h, l, c, 14)
+    tr = [h[0]-l[0]] + [max(h[i]-l[i], abs(h[i]-c[i-1]), abs(l[i]-c[i-1])) for i in range(1, len(c))]
+    atr_a = rma(tr, LEN_BB)
 
+    sqz = [0]*len(closed)
+    for i in range(LEN_BB, len(closed)):
+        ubb, lbb = basis_a[i] + std_a[i]*MULT_BB, basis_a[i] - std_a[i]*MULT_BB
+        rkc = atr_a[i]*MULT_KC
+        sqz[i] = (sqz[i-1] + 1) if (ubb < basis_a[i] + rkc and lbb > basis_a[i] - rkc) else 0
 
-def calc_adx(highs: list, lows: list, closes: list, period: int = 14) -> list:
-    tr_list = [highs[0] - lows[0]]
-    plus_dm = [0.0]
-    minus_dm = [0.0]
+    for offset in (1, 2):
+        idx = len(closed) - offset
+        c_close_ms = closed[idx]["ts"] + tf_ms
+        age = (now_ms - c_close_ms) / 1000.0
+        good_sqz = sqz[idx] >= MIN_SQZ_BARS or sqz[idx-1] >= MIN_SQZ_BARS
+        ubb, lbb = basis_a[idx] + std_a[idx]*MULT_BB, basis_a[idx] - std_a[idx]*MULT_BB
+        v_rat = v[idx]/vsma_a[idx] if vsma_a[idx] else 0.0
 
-    for i in range(1, len(closes)):
-        tr = max(
-            highs[i] - lows[i],
-            abs(highs[i] - closes[i - 1]),
-            abs(lows[i] - closes[i - 1]),
-        )
-        up_move = highs[i] - highs[i - 1]
-        down_move = lows[i - 1] - lows[i]
+        l_sig = good_sqz and c[idx] > ubb and c[idx] > ema_a[idx] and v_rat >= VOL_MULT and adx_a[idx] >= ADX_MIN
+        s_sig = good_sqz and c[idx] < lbb and c[idx] < ema_a[idx] and v_rat >= VOL_MULT and adx_a[idx] >= ADX_MIN
 
-        p_dm = up_move if (up_move > down_move and up_move > 0) else 0.0
-        m_dm = down_move if (down_move > up_move and down_move > 0) else 0.0
+        msk = datetime.fromtimestamp(c_close_ms/1000, tz=timezone(timedelta(hours=3))).strftime("%H:%M")
+        print(f"[{sym} {tf}m | {msk} МСК | {age:.0f}с] Close={c[idx]} | SQZ={sqz[idx-1]}->{sqz[idx]} | ADX={adx_a[idx]:.1f} | Vol={v_rat:.2f}x | L={l_sig} S={s_sig}")
 
-        tr_list.append(tr)
-        plus_dm.append(p_dm)
-        minus_dm.append(m_dm)
+        if (l_sig or s_sig) and (0 <= age <= FRESHNESS_SEC):
+            tick = 10**(-pd)
+            r_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
+            if l_sig:
+                badge = "🟢 <b>ВХОД ЛОНГ</b>"
+                dist = max(c[idx] - min(basis_a[idx], l[idx])*0.999, tick*10)
+                sl, tp = c[idx] - dist, c[idx] + dist*RR_RATIO
+                be_tr, be_sl = c[idx] + (tp - c[idx])*0.5, c[idx]*1.001
+            else:
+                badge = "🔴 <b>ВХОД ШОРТ</b>"
+                dist = max(max(basis_a[idx], h[idx])*1.001 - c[idx], tick*10)
+                sl, tp = c[idx] + dist, c[idx] - dist*RR_RATIO
+                be_tr, be_sl = c[idx] - (c[idx] - tp)*0.5, c[idx]*0.999
 
-    rma_tr = calc_rma(tr_list, period)
-    rma_plus = calc_rma(plus_dm, period)
-    rma_minus = calc_rma(minus_dm, period)
+            qty = round(min(r_usd / dist, (DEPOSIT_USD * MAX_LEV) / c[idx]), qd)
+            pos_usd = qty * c[idx]
+            msg = (
+                f"{badge} | <b>{sym}</b> ({tf}m)\n"
+                f"⏱ Свеча закрыта: <code>{msk} МСК</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"📊 <b>Статус:</b> В СДЕЛКЕ\n"
+                f"💵 <b>Размер входа ($):</b> <code>${pos_usd:.2f}</code> (Маржа: ${pos_usd/MAX_LEV:.2f})\n"
+                f"🪙 <b>Количество монет:</b> <code>{qty:.{qd}f}</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"🎯 <b>Цена входа:</b> <code>{c[idx]:.{pd}f}</code>\n"
+                f"✅ <b>Take Profit (TP):</b> <code>{tp:.{pd}f}</code>\n"
+                f"🛑 <b>Stop Loss (SL):</b> <code>{sl:.{pd}f}</code>\n"
+                f"🛡 <b>БУ (+0.1%):</b> при цене <code>{be_tr:.{pd}f}</code> → SL на <code>{be_sl:.{pd}f}</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"📈 ADX: {adx_a[idx]:.1f} | Vol: {v_rat:.2f}x | Риск: -${r_usd:.2f} (15x)"
+            )
+            send_telegram(msg)
+            break
 
-    dx_list = []
-    for i in range(len(closes)):
-        if rma_tr[i] == 0:
-            dx_list.append(0.0)
-            continue
-        p_di = 100.0 * (rma_plus[i] / rma_tr[i])
-        m_di = 100.0 * (rma_minus[i] / rma_tr[i])
-        denom = p_di + m_di
-        dx = 100.0 * abs(p_di - m_di) / denom if denom != 0 else 0.0
-        dx_list.append(dx)
-
-    return calc_rma(dx_list, period)
-
-
-def analyze_pair(cfg: dict) -> None:
-    symbol = cfg["symbol"]
-    tf = cfg["tf"]
-    qty_dec = cfg["qty_dec"]
-    price_dec = cfg["price_dec"]
-
-    candles = fetch_klines(symbol, tf, limit=250)
-    if len(candles) < EMA_LEN + 20:
+def main():
+    if TEST_MODE:
+        now_msk = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M:%S МСК")
+        send_telegram(f"🔔 <b>ТЕСТ СВЯЗИ: Squeeze Breakout v3.2</b>\n⏱ Время: <code>{now_msk}</code>\n✅ Бот подключен к Bybit API v5 и Telegram!")
         return
-
-    closed_candles = candles[:-1]
-    last = closed_candles[-1]
-
-    tf_ms = int(tf) * 60 * 1000
-    candle_close_ms = last["ts"] + tf_ms
-    now_ms = int(time.time() * 1000)
-    age_sec = (now_ms - candle_close_ms) / 1000.0
-
-    if age_sec < 0 or age_sec > FRESHNESS_SEC:
-        print(f"[{symbol} {tf}m] Нет новой закрытой свечи (возраст: {age_sec:.0f}с)")
-        return
-
-    closes = [c["close"] for c in closed_candles]
-    highs = [c["high"] for c in closed_candles]
-    lows = [c["low"] for c in closed_candles]
-    vols = [c["volume"] for c in closed_candles]
-
-    basis_arr = calc_sma(closes, LEN_BB)
-    stdev_arr = calc_stdev(closes, LEN_BB)
-    vol_sma_arr = calc_sma(vols, 20)
-    ema_arr = calc_ema(closes, EMA_LEN)
-    adx_arr = calc_adx(highs, lows, closes, 14)
-
-    tr_list = [highs[0] - lows[0]] + [
-        max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
-        for i in range(1, len(closes))
-    ]
-    atr_arr = calc_rma(tr_list, LEN_BB)
-
-    sqz_counts = [0] * len(closed_candles)
-    for i in range(LEN_BB, len(closed_candles)):
-        basis = basis_arr[i]
-        std = stdev_arr[i]
-        rng_kc = atr_arr[i] * MULT_KC
-        upper_bb = basis + std * MULT_BB
-        lower_bb = basis - std * MULT_BB
-        is_sqz = (upper_bb < basis + rng_kc) and (lower_bb > basis - rng_kc)
-        sqz_counts[i] = (sqz_counts[i - 1] + 1) if is_sqz else 0
-
-    idx = len(closed_candles) - 1
-    had_good_squeeze = (sqz_counts[idx] >= MIN_SQZ_BARS) or (sqz_counts[idx - 1] >= MIN_SQZ_BARS)
-
-    close_p = closes[idx]
-    high_p = highs[idx]
-    low_p = lows[idx]
-    basis_p = basis_arr[idx]
-    upper_bb_p = basis_p + stdev_arr[idx] * MULT_BB
-    lower_bb_p = basis_p - stdev_arr[idx] * MULT_BB
-    ema_p = ema_arr[idx]
-    adx_p = adx_arr[idx]
-    vol_ratio = vols[idx] / vol_sma_arr[idx] if vol_sma_arr[idx] else 0.0
-    vol_spike = vol_ratio >= VOL_MULT
-
-    long_sig = (
-        had_good_squeeze
-        and close_p > upper_bb_p
-        and close_p > ema_p
-        and vol_spike
-        and adx_p >= ADX_MIN
-    )
-    short_sig = (
-        had_good_squeeze
-        and close_p < lower_bb_p
-        and close_p < ema_p
-        and vol_spike
-        and adx_p >= ADX_MIN
-    )
-
-    print(
-        f"[{symbol} {tf}m] Close={close_p} | SQZ={sqz_counts[idx - 1]}->{sqz_counts[idx]} | "
-        f"ADX={adx_p:.1f} | Vol={vol_ratio:.2f}x | Long={long_sig} | Short={short_sig}"
-    )
-
-    if not long_sig and not short_sig:
-        return
-
-    min_tick = 10 ** (-price_dec)
-    risk_usd = DEPOSIT_USD * (RISK_PCT / 100.0)
-
-    if long_sig:
-        side_badge = "🟢 <b>ВХОД ЛОНГ</b>"
-        stop_dist = max(close_p - min(basis_p, low_p) * 0.999, min_tick * 10)
-        sl_price = close_p - stop_dist
-        tp_price = close_p + stop_dist * RR_RATIO
-        be_trigger = close_p + (tp_price - close_p) * 0.5
-        be_sl = close_p * 1.001
-    else:
-        side_badge = "🔴 <b>ВХОД ШОРТ</b>"
-        stop_dist = max(max(basis_p, high_p) * 1.001 - close_p, min_tick * 10)
-        sl_price = close_p + stop_dist
-        tp_price = close_p - stop_dist * RR_RATIO
-        be_trigger = close_p - (close_p - tp_price) * 0.5
-        be_sl = close_p * 0.999
-
-    qty = min(risk_usd / stop_dist, (DEPOSIT_USD * MAX_LEV) / close_p)
-    qty = round(qty, qty_dec)
-    pos_usd = qty * close_p
-    margin_usd = pos_usd / MAX_LEV
-
-    msk_time = datetime.fromtimestamp(candle_close_ms / 1000, tz=timezone(timedelta(hours=3))).strftime("%H:%M МСК")
-
-    msg = (
-        f"{side_badge} | <b>{symbol}</b> ({tf}m)\n"
-        f"⏱ Свеча закрыта: <code>{msk_time}</code>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 <b>Статус:</b> В СДЕЛКЕ\n"
-        f"💵 <b>Размер входа ($):</b> <code>${pos_usd:.2f}</code> (Маржа: ${margin_usd:.2f})\n"
-        f"🪙 <b>Количество монет:</b> <code>{qty:.{qty_dec}f}</code>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 <b>Цена входа:</b> <code>{close_p:.{price_dec}f}</code>\n"
-        f"✅ <b>Take Profit (TP):</b> <code>{tp_price:.{price_dec}f}</code>\n"
-        f"🛑 <b>Stop Loss (SL):</b> <code>{sl_price:.{price_dec}f}</code>\n"
-        f"🛡 <b>БУ (+0.1%):</b> при цене <code>{be_trigger:.{price_dec}f}</code> → SL на <code>{be_sl:.{price_dec}f}</code>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📈 ADX: {adx_p:.1f} | Vol: {vol_ratio:.2f}x | Риск: -${risk_usd:.2f} (15x)"
-    )
-
-    send_telegram(msg)
-
-
-def main() -> None:
     for cfg in PAIRS:
-        try:
-            analyze_pair(cfg)
-        except Exception as exc:
-            print(f"Ошибка при обработке {cfg['symbol']}: {exc}")
-
+        analyze_pair(cfg)
 
 if __name__ == "__main__":
     main()
