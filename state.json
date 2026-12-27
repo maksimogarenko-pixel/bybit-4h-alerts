@@ -2,7 +2,7 @@
   "ETH-USDT-SWAP": {
     "dir": "LONG",
     "entry": 1609.43,
-    "sl": 1501.0955251854002,
+    "sl": 1513.4524802037663,
     "be_trigger": 1682.633725440426,
     "be_done": false
   }
