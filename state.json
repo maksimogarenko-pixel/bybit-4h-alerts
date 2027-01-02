@@ -1,1 +1,9 @@
-{}
+{
+  "ETH-USDT-SWAP": {
+    "dir": "SHORT",
+    "entry": 1496.11,
+    "sl": 1595.5063295378206,
+    "be_trigger": 1429.8457803081194,
+    "be_done": false
+  }
+}
